@@ -2733,8 +2733,8 @@ function analyse(book, draft, ctx) {
       if ((!T.samples && !T.results) || T.above) continue;
       const used = usedCols(T), out = new Map(), open = new Set(A.issues.filter(x => x.s === T.s && x.first && !x.accepted).flatMap(x => x.cols));
       for (let c = 0; c < book.sheets[T.s].wide; c++) {
-        if (used.has(c) || !T.filled(c) || open.has(c) || A.extras.some(x => x.keep && x.s === T.s && x.c === c)) continue;
-        const k = SAMPLE_COLS.concat('common', 'group', 'reads').find(q => T.cols[q] === c), why = said.get(`split|${T.s}`) && !at(T.s, T.head, c) ? (said.get(`split|${T.s}`) === 'joined' ? '' : WHY.you) : T.why.get(c) || (k === 'common' || k === 'group' ? WHY.list : k && T.repeats ? `the ${T.repeats.name} sheet gives this` : k && !T.samples ? 'we take this from the list of samples' : !at(T.s, T.head, c) ? 'it has no heading' : WHY.extra);
+        if (used.has(c) || !T.filled(c) || open.has(c) || A.extras.some(x => (x.keep || x.pending) && x.s === T.s && x.c === c)) continue;
+        const k = SAMPLE_COLS.concat('common', 'group', 'reads').find(q => T.cols[q] === c), why = said.get(`split|${T.s}`) && !at(T.s, T.head, c) ? (said.get(`split|${T.s}`) === 'joined' ? '' : WHY.you) : T.why.get(c) || (k === 'common' || k === 'group' ? WHY.list : k && T.repeats ? `the ${T.repeats.name} sheet gives this` : k && !T.samples ? 'we take this from the list of samples' : !at(T.s, T.head, c) ? 'it has no heading' : A.extras.some(x => x.s === T.s && x.c === c) ? WHY.you : WHY.extra);
         if (why) (out.get(why) || out.set(why, []).get(why)).push(nm(T, c).slice(0, 40));
       }
       for (const [why, l] of out) say(`${T.name} sheet, ${l.length === 1 ? 'column' : 'columns'} ${words(l, 12)}`, l.length === 1 ? why : why.replace(/^it has /, 'they have ').replace(/^it holds /, 'they hold ').replace(/^it describes /, 'they describe ').replace(/^it adds /, 'they add ').replace(/^it is a second name/, 'they are second names').replace('no place for it', 'no place for them').replace('left it out', 'left them out').replace('gives this', 'gives these').replace('take this', 'take these'));
