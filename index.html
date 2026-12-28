@@ -1700,7 +1700,9 @@ const runStem = h => { const k = normHead(h), s = k.replace(/([a-z])(\d+)\b/g, '
 /** A lab's way of saying a sample was run and nothing turned up, written where a species name goes. */
 const NOTHING_FOUND = /^(no|zero|0) (detections?|hits?|matches|match|species|taxa|reads?|edna|results?)( (was |were )?(detected|found))?$|^(none|nothing)( (detected|found))?$|^not detected$/i;
 const isTotal = t => /^(grand |sub ?|column |row )?(total|totals|sum)( (of )?(all )?(reads?|counts?|samples?|sequences?|species|all)?( ?(per|by|for each|in) (sample|species|taxon|row))?)?$/.test(normHead(t));
-const looksLatin = (t, book) => { const s = tidy(t); return /^[A-Z][a-z]{2,}[ _]([a-z-]{3,}|spp?\.?|cf\.?)([ _][a-z-]+\.?)?( \(?[A-Z][^ ]*.*\d{4}\)?)?$/.test(s) || book.map.has(s.toLowerCase()) || book.common.has(s.toLowerCase()); };
+/** Headings that are plainly something measured in the water, however much they look like a Latin name. */
+const MEASURE_WORDS = /\b(oxygen|depth|nitrate|nitrite|phosphate|ammonia|ammonium|chlorophyll|conductivity|turbidity|temperature|salinity|secchi|alkalinity|hardness|dissolved|ph)\b/;
+const looksLatin = (t, book) => { const s = tidy(t); if (MEASURE_WORDS.test(normHead(s))) return false; return /^[A-Z][a-z]{2,}[ _]([a-z-]{3,}|spp?\.?|cf\.?)([ _][a-z-]+\.?)?( \(?[A-Z][^ ]*.*\d{4}\)?)?$/.test(s) || book.map.has(s.toLowerCase()) || book.common.has(s.toLowerCase()); };
 
 /** Finds the heading row on a sheet and decides what the sheet holds. ids: every sample ID we know, so a heading that is one is always a sample. */
 function describeSheet(sheet, s, book, forced, ids = new Set()) {
@@ -1808,7 +1810,7 @@ function describeSheet(sheet, s, book, forced, ids = new Set()) {
     const numbering = c => { if (!/(^| )(no|num|number|row|index|tag|#)$/.test(normHead(text(row[c])))) return false; let k = 0, n = 0; for (let r = best.r + 1; r <= last; r++) { const x = sheet.rows[r]?.[c]; if (!x) continue; const v = +x.v; if (!Number.isInteger(v) || v <= k) return false; k = v; n++; } return n > 2; };
     for (let r = best.r + 1; r <= last; r++) if (isMatchHead(text(sheet.rows[r]?.[C.id]))) { T.matchRow = r; break; }
     for (const c of spare) if (numbering(c)) T.why.set(c, WHY.number); else if (row[c] && wordy(c)) T.why.set(c, WHY.words);
-    T.counts = spare.filter(c => !T.why.has(c)).filter(c => latin.includes(c) || (row[c] && row[c].t === 's' && spare.length === latin.length) || columnIsCounts(sheet, c, best.r)); for (const c of spare) if (!T.counts.includes(c) && row[c] && !T.why.has(c)) T.why.set(c, about >= 2 ? WHY.extra : WHY.words);
+    T.counts = spare.filter(c => !T.why.has(c) && !MEASURE_WORDS.test(normHead(text(row[c])))).filter(c => latin.includes(c) || (row[c] && row[c].t === 's' && spare.length === latin.length) || columnIsCounts(sheet, c, best.r)); for (const c of spare) if (!T.counts.includes(c) && row[c] && !T.why.has(c)) T.why.set(c, about >= 2 ? WHY.extra : WHY.words);
     const hint = row.findIndex((h, c) => c !== C.id && h && /^(sample name|site|site name|station|location)$/.test(normHead(text(h)))); if (hint >= 0) T.hint = hint; }
   T.flat = T.samples && C.species != null && C.id != null && T.results !== 'down' && T.results !== 'across';
   const used = (T.results === 'long' || T.results === 'down') && found.find(q => !Object.values(C).includes(q.c));
@@ -1982,6 +1984,12 @@ function analyse(book, draft, ctx) {
   const known = new Set(ctx.samples.keys());
   for (const T of describe(known)) if (T.samples) for (let r = T.head + 1; r < book.sheets[T.s].rows.length; r++) { const x = book.sheets[T.s].rows[r]?.[T.cols.id], k = x && keyOf(x.raw ?? (x.t === 'd' ? fmtDate(x.v) : x.v)); if (k && !isTotal(k) && !/^(id|species)$/.test(fieldOf(k)?.f || '')) known.add(k); }
   A.tables = describe(known);
+  // a sheet that describes samples: its columns are species only if the species list knows them
+  for (const T of A.tables) if (T.samples && T.results === 'across' && !draft.shape[T.s]?.use) {
+    const row = book.sheets[T.s].rows[T.head] || [], listed = c => { const h = tidy(row[c]?.raw ?? row[c]?.v ?? '').toLowerCase().replace(/_/g, ' '); return names.map.has(h) || names.common.has(h) || names.genus.has(h.split(' ')[0]); };
+    const elsewhere = A.tables.some(o => o !== T && (o.results === 'long' || o.results === 'down'));
+    if (elsewhere || (/sample|metadata|field/i.test(T.name) && !T.counts.some(listed))) { for (const c of T.counts) T.why.delete(c); T.results = null; T.counts = []; T.flat = false; }
+  }
   for (const T of A.tables) for (const [c, v] of T.short || []) short.set(`${T.s}|${T.head}|${c}`, { t: 's', v });
   // one table naming two or more places, with no list of samples: each place has its own bottles
   if (!A.tables.some(t => t.samples)) for (const T of A.tables) if (T.results === 'down' && T.cols.site != null) { const seen = new Set(); for (let r = T.head + 1; r < book.sheets[T.s].rows.length; r++) { const v = keyOf(str(book.sheets[T.s].rows[r]?.[T.cols.site])); if (v) seen.add(v); } if (seen.size) { T.bySite = true; T.manyPlaces = seen.size > 1; } }
@@ -2681,10 +2689,12 @@ function analyse(book, draft, ctx) {
     const used = usedCols(T), rows = book.sheets[T.s].rows;
     for (let c = 0; c < book.sheets[T.s].wide; c++) {
       const head = tidy(str(at(T.s, T.head, c))); if (!head || used.has(c) || T.why.has(c) || T.counts.includes(c) || T.cols.common === c || T.cols.group === c || draft.shape[T.s]?.leave?.includes(c)) continue;
-      const vals = []; let bad = 0; for (let r = T.head + 1; r < rows.length; r++) { const x = at(T.s, r, c); if (!x) continue; const n = readNumber(x); if (n.blank || (n.text && n.none)) continue; const v = n.v ?? (n.sure ? n.guess : null); if (v == null) bad++; else vals.push([r, v]); }
-      if (!vals.length || bad || notCount(head) || /(^| )(id|no|num|number|row|index|code|year|month|day|time)$/.test(normHead(head)) || fieldOf(head)) continue;
+      const vals = []; let bad = 0; const only = !T.results;                       // on a sheet of samples alone, every number column is asked about
+      for (let r = T.head + 1; r < rows.length; r++) { const x = at(T.s, r, c); if (!x) continue; const n = readNumber(x); if (n.blank || (n.text && n.none)) continue; const v = n.v ?? (n.sure ? n.guess : null); if (v == null) bad++; else vals.push([r, v]); }
+      if (!vals.length || bad >= vals.length || (!only && (bad || notCount(head))) || /(^| )(id|no|num|number|row|index|code|year|month|day|time)$/.test(normHead(head)) || fieldOf(head)) continue;
       const name = measureName(head), key = name.toLowerCase(), old = ctx.measures?.get(key), said_ = draft.keep.get(key);
-      const x = { s: T.s, c, head, name: old?.name || name, key, unit: said_?.unit ?? old?.unit ?? measureUnit(head), known: !!old, keep: said_ ? said_.keep : !!old };
+      const x = { s: T.s, c, head, name: old?.name || name, key, unit: said_?.unit ?? old?.unit ?? measureUnit(head), known: !!old, keep: said_ ? said_.keep : !!old, pending: !old && !said_, bad };
+      if (said_ && !said_.keep) T.why.set(c, WHY.you);
       A.extras.push(x);
       if (x.keep) { const by_ = new Map(vals); for (const S of sampleBy.values()) if (S.s === T.s && by_.has(S.r)) (S.extra ||= {})[x.name] = by_.get(S.r); }
     }
@@ -2692,7 +2702,7 @@ function analyse(book, draft, ctx) {
   // plain notes: nothing is wrong, but people should know
   leaveOut();
   { const plus = A.samples.filter(isPositive); if (plus.length) A.notes.push(`${plural(plus.length, 'positive control')}: ${words(plus.map(S => S.id))}. ${plus.length === 1 ? 'It is' : 'They are'} meant to have DNA in ${plus.length === 1 ? 'it' : 'them'}, so we don't warn about it.`); }
-  if (A.hasResults && !A.asking) {
+  if (A.hasResults && A.results.length && !A.asking) {
     const read = A.tables.filter(T => T.results);
     if (!read.some(T => T.match != null || T.matchRow)) A.notes.push(read.every(T => T.results === 'across') ? "This table has species across the top and no row of match values, so we couldn't check how close each DNA match was." : "This file has no percent match column, so we couldn't check how close each DNA match was.");
     else { const none = A.results.filter(R => R.match == null).length; if (none) A.notes.push(`${plural(none, 'result has', 'results have')} no match value we can read, so ${none === 1 ? "it wasn't" : "they weren't"} checked against the cutoff.`); }
@@ -3594,6 +3604,7 @@ const FILES = DATA('d-files');
 const PRACTICE_FILES = [
   ['clean', 'A clean file', 'One trip with nothing wrong in it. It goes straight in.'],
   ['mistakes', 'A file full of mistakes', '27 mistakes planted on purpose. See what gets caught.'],
+  ['weak', 'Weak DNA matches', 'Three results the lab matched poorly. See what it asks.'],
   ['other', 'The other table layout', 'Species down the side, samples across the top. Three of its sites are new, so it asks about them.'],
 ];
 
@@ -3652,7 +3663,9 @@ function Review({ app, work }) {
   const mark = () => { const el = document.activeElement?.closest('[data-card]'), all = [...(root.current?.querySelectorAll('[data-card]') || [])]; spot.current = el ? all.indexOf(el) : 0; };
   const add = (list, words_) => { mark(); set({ ops: [...ops, ...[].concat(list)] }); if (words_) say(words_); };
   useEffect(() => { if (spot.current == null) return; const all = root.current.querySelectorAll('[data-card]'), el = all[Math.min(spot.current, all.length - 1)] || root.current.querySelector('[data-ready]'); spot.current = null; el?.focus({ preventScroll: !!all.length }); }, [ops, shape]);
-  const safe = A.open.filter(i => i.fix?.safe), found = A.hasSamples || A.hasResults || A.asking, left = A.open.length;
+  const safe = A.open.filter(i => i.fix?.safe), found = A.hasSamples || A.hasResults || A.asking, left = A.open.length, waiting = A.extras.filter(x => x.pending).length;
+  // a template nobody has typed into yet
+  const blank = !left && !A.samples.length && !A.results.length && !A.asideCount && !ops.length && ['Samples', 'Results'].every(n => book.sheets.some(s => s.name === n));
   const fixSafe = code => { mark(); const o = applySafe(book, ops, shape, ctx, A, code); set({ ops: o.ops }); say(`Fixed ${num(o.n)}. ${o.A.open.length ? `${num(o.A.open.length)} left.` : 'All clear.'}`); };
   const reshape = (s, p) => { mark(); set({ shape: { ...shape, [s]: { ...shape[s], ...p } } }); say('Done.'); };
   const openHow = () => { const d = root.current.querySelector('.howread'); if (!d) return; d.open = true; d.scrollIntoView({ block: 'start' }); d.querySelector('summary').focus({ preventScroll: true }); };
@@ -3661,7 +3674,7 @@ function Review({ app, work }) {
   const levels = [['must', 'Fix these first', "The file can't be added until each one is answered, fixed or set aside."], ['check', 'Worth a look', 'These may be fine. Accept each one with a reason, or set it aside.']];
   return html`<div class="page review" ref=${root}>
     <button type="button" class="plain back" onClick=${quit}><${Icon} n="back" size=${18} /> Pick a different file</button>
-    <h1>${left ? 'Check this file' : empty ? 'Nothing to add from this file' : 'This file is ready'}</h1><p class="lead"><b class="fname">${book.name}</b> ${found ? html`holds ${plural(A.samples.length - blanks, 'sample')}${blanks ? `, ${controlWords(ctl)}` : ''} and ${A.asking ? 'results we can count once you answer the questions below' : plural(A.results.length, 'result')}${dates.length && !A.tables.some(T => T.q.has('date-order') || T.q.has('which-date')) ? `, ${range([...new Set(dates)])}` : ''}.${A.linkedCount ? ` ${plural(A.linkedCount, 'sample is', 'samples are')} already described in the dashboard.` : ''}` : ''}</p>
+    <h1>${left || waiting ? 'Check this file' : blank ? 'This template is still empty' : empty ? 'Nothing to add from this file' : 'This file is ready'}</h1><p class="lead"><b class="fname">${book.name}</b> ${found ? html`holds ${plural(A.samples.length - blanks, 'sample')}${blanks ? `, ${controlWords(ctl)}` : ''} and ${A.asking ? 'results we can count once you answer the questions below' : plural(A.results.length, 'result')}${dates.length && !A.tables.some(T => T.q.has('date-order') || T.q.has('which-date')) ? `, ${range([...new Set(dates)])}` : ''}.${A.linkedCount ? ` ${plural(A.linkedCount, 'sample is', 'samples are')} already described in the dashboard.` : ''}` : ''}</p>
     ${!found ? html`<div class="alert must" role="alert"><${Icon} n="stop" /><div><b>We can't find samples or results in this file</b><p>We look for a row of headings such as Sample ID, Site, Date, Scientific name and Read count. If your file uses other words, tell us below which column is which. Or copy your data into the template.</p></div></div><${HowRead} book=${book} A=${A} shape=${shape} setShape=${s => set({ shape: s })} open=${true} />` : html`
     <div class="split">
       <div class="work">
@@ -3670,7 +3683,7 @@ function Review({ app, work }) {
           ${levels.map(([lv, title, sub]) => { const list = A.open.filter(i => i.level === lv); return list.length ? html`<section key=${lv} class="level"><h2><span class=${`count ${lv}`}><${Icon} n=${lv === 'must' ? 'stop' : 'warn'} size=${20} /> ${num(list.length)}</span> ${title}</h2><p class="soft">${sub}</p>
             ${lv === 'check' && list.filter(i => i.code !== 'human-dna').length > 3 && html`<div class="bulk"><button type="button" class="second" id="accept-all" onClick=${() => add(bundle(list.filter(i => i.code !== 'human-dna'), i => fromIssue(i, 'accept', { accept: [i.key], reason: 'Accepted as the lab sent it' }), 'accept'), 'Accepted.')}>Accept all ${num(list.filter(i => i.code !== 'human-dna').length)} warnings as the lab sent them</button></div>`}
             ${[...groupBy(list, i => i.code)].map(([code, q]) => html`<${IssueGroup} key=${code} list=${q} book=${book} A=${A} draft=${draft} add=${add} fixSafe=${fixSafe} names=${ctx.names} ctx=${ctx} reshape=${reshape} openHow=${openHow} />`)}</section>` : null; })}<${MeasureAsk} extras=${A.extras} add=${add} />`
-          : html`<${MeasureAsk} extras=${A.extras} add=${add} /><${Ready} app=${app} work=${work} A=${A} draft=${draft} />`}
+          : html`<${MeasureAsk} extras=${A.extras} add=${add} />${!waiting && html`<${Ready} app=${app} work=${work} A=${A} draft=${draft} blank=${blank} />`}`}
       </div>
       <aside class="side">
         <section class="facts"><h2>In this file</h2><dl><div><dt>Samples</dt><dd>${num(A.samples.length - blanks)}</dd></div><div><dt>Results</dt><dd>${num(A.results.length)}</dd></div><div><dt>Species</dt><dd>${num(A.species.size)}</dd></div><div><dt>Sites</dt><dd>${num(A.sites.size)}</dd></div>${A.asideCount > 0 && html`<div><dt>Rows set aside</dt><dd>${num(A.asideCount)}</dd></div>`}</dl>
@@ -3680,7 +3693,7 @@ function Review({ app, work }) {
         ${A.left.length > 0 && html`<section class="leftout"><h2>Left out, and why</h2><ul class="notes">${A.left.map(x => html`<li key=${x.what + x.why}><b>${x.what}</b>: ${x.why}.</li>`)}</ul></section>`}
         <${HowRead} book=${book} A=${A} shape=${shape} setShape=${s => set({ shape: s })} />
       </aside></div>
-    <div class=${cls('dock', !left && 'clear')}><p role="status"><span class="sr">${said} </span>${left ? html`<b>Nothing is added yet.</b> ${[A.must && `${num(A.must)} to fix`, A.check && `${num(A.check)} to look at`].filter(Boolean).join(', ')}` : html`<b>All clear.</b> ${empty ? 'There is nothing in it to add.' : "Add it when you're ready."}`}</p>${left ? safe.length > 0 && html`<button type="button" class="primary" onClick=${() => fixSafe()}>Fix ${num(safe.length)} safe ${safe.length === 1 ? 'one' : 'ones'}</button>` : ''}</div>`}
+    <div class=${cls('dock', !left && !waiting && 'clear')}><p role="status"><span class="sr">${said} </span>${left ? html`<b>Nothing is added yet.</b> ${[A.must && `${num(A.must)} to fix`, A.check && `${num(A.check)} to look at`].filter(Boolean).join(', ')}` : waiting ? html`<b>Nothing is added yet.</b> Keep or leave out ${plural(waiting, 'measurement')} first.` : blank ? html`<b>Nothing is added yet.</b> Fill in the template first.` : html`<b>All clear.</b> ${empty ? 'There is nothing in it to add.' : "Add it when you're ready."}`}</p>${left ? safe.length > 0 && html`<button type="button" class="primary" onClick=${() => fixSafe()}>Fix ${num(safe.length)} safe ${safe.length === 1 ? 'one' : 'ones'}</button>` : ''}</div>`}
   </div>`;
 }
 
@@ -3800,11 +3813,11 @@ function saveProblems(book, A) {
 }
 
 /* ---------------------------------------------------------------- 3. add it */
-function Ready({ app, work, A, draft }) {
+function Ready({ app, work, A, draft, blank }) {
   const [name, setName] = useState(app.pref('name') || app.person), [note, setNote] = useState(''), [out, setOut] = useState(true), [err, setErr] = useState(''), [made, setMade] = useState(false);
   const real = !work.book.practice && !made, mix = real && app.practice !== 'none', empty = !A.samples.length && !A.results.length, ctl = A.samples.filter(S => S.type !== 'Sample'), blanks = ctl.length, ns = A.newSpecies;
-  return html`<section class="ready" data-ready tabindex="-1"><h2><${Icon} n="check" /> ${empty ? 'Nothing to add' : 'No problems left'}</h2>
-    ${empty ? html`<p>Everything in this file was set aside, so there is nothing to add. Change something back, or pick a different file.</p>` : html`<p>Adding this puts <b>${plural(A.samples.length - blanks, 'sample')}</b>${blanks ? ` and ${controlWords(ctl)}` : ''} with <b>${plural(A.results.length, 'result')}</b> on the map, in the charts and in exports.${ns.length ? ` New to the species list: ${words(ns.map(s => s.common === s.sci ? s.sci : `${s.common} (${s.sci})`), 5)}.` : ''}${A.asideCount ? ` ${plural(A.asideCount, 'row')} set aside ${A.asideCount === 1 ? 'stays' : 'stay'} out.` : ''}</p>
+  return html`<section class="ready" data-ready tabindex="-1"><h2><${Icon} n=${blank ? 'file' : 'check'} /> ${blank ? 'The template is still empty' : empty ? 'Nothing to add' : 'No problems left'}</h2>
+    ${blank ? html`<p>Fill in the Samples and Results sheets first, save, and load the file again.</p>` : empty ? html`<p>Everything in this file was set aside, so there is nothing to add. Change something back, or pick a different file.</p>` : html`<p>Adding this puts <b>${plural(A.samples.length - blanks, 'sample')}</b>${blanks ? ` and ${controlWords(ctl)}` : ''} with <b>${plural(A.results.length, 'result')}</b> on the map, in the charts and in exports.${ns.length ? ` New to the species list: ${words(ns.map(s => s.common === s.sci ? s.sci : `${s.common} (${s.sci})`), 5)}.` : ''}${A.asideCount ? ` ${plural(A.asideCount, 'row')} set aside ${A.asideCount === 1 ? 'stays' : 'stay'} out.` : ''}</p>
     ${A.left.length > 0 && html`<details class="more leftlist"><summary>What stays out of the dashboard, and why (${num(A.left.length)})</summary><ul class="lines">${A.left.map(x => html`<li key=${x.what + x.why}>${x.what}: ${x.why}.</li>`)}</ul></details>`}
     <form onSubmit=${e => { e.preventDefault(); if (!name.trim()) return setErr('Type your name, so others can see who added this.'); if (name.trim() !== app.person) app.setPref('name', name.trim()); app.addUpload(A, draft, work.book, { name: name.trim(), note: note.trim(), dropPractice: mix && out, made }); }}>
       <label>Your name<input id="who" type="text" value=${name} onInput=${e => { setErr(''); setName(e.target.value); }} maxlength="60" autocomplete="off" /></label><label>Note for the history <span class="soft">(if you like)</span><input id="note" type="text" value=${note} onInput=${e => setNote(e.target.value)} maxlength="200" autocomplete="off" /></label>
@@ -3917,16 +3930,22 @@ function BulkSpecies({ list, none, add, oneByOne }) {
     <div class="acts"><button type="button" class="primary" id="add-all-species" onClick=${go}>Add all ${num(list.length)} as new species</button><button type="button" class="plain" onClick=${oneByOne}>Go through them one by one</button></div></article>`;
 }
 
-/** Number columns the dashboard has no place for. Nothing here holds up the file. */
+/** Number columns the dashboard has no place for. Each one is kept or left out by the person, never dropped in silence. */
+const measureOp = (x, keep, unit) => ({ id: newId('o'), kind: 'measure', code: 'measure', title: x.name, where: `${x.head} column`, what: x.head, measure: { key: x.key, keep, unit: tidy(unit) }, did: keep ? `Keeping ${x.name}` : `Leaving ${x.name} out` });
 function MeasureAsk({ extras, add }) {
   if (!extras.length) return null;
-  return html`<section class="measures"><h2>Other measurements in this file</h2>${extras.map(x => html`<${MeasureCard} key=${`${x.s}|${x.c}`} x=${x} add=${add} />`)}</section>`;
+  const open = extras.filter(x => x.pending);
+  return html`<section class="measures"><h2>Other measurements in this file</h2>${open.length > 0 && html`<p class="soft">Keep or leave out each one before adding the file.</p>`}
+    ${open.length > 1 && html`<div class="bulk"><button type="button" class="second" id="keep-all" onClick=${() => add(open.map(x => measureOp(x, true, x.unit)), `Keeping ${open.length}.`)}>Keep all ${num(open.length)}</button></div>`}
+    ${extras.map(x => html`<${MeasureCard} key=${`${x.s}|${x.c}`} x=${x} add=${add} />`)}</section>`;
 }
 function MeasureCard({ x, add }) {
   const [unit, setUnit] = useState(x.unit);
-  const say = keep => add({ id: newId('o'), kind: 'measure', code: 'measure', title: x.name, where: `${x.head} column`, what: x.head, measure: { key: x.key, keep, unit: tidy(unit) }, did: keep ? `Keeping ${x.name}` : `Not keeping ${x.name}` }, keep ? `Keeping ${x.name}.` : `Not keeping ${x.name}.`);
-  return html`<div class="measure" data-measure=${x.name}>${x.keep ? html`<p><b>Keeping ${x.name}${x.unit ? ` (${x.unit})` : ''}</b> with each sample${x.known ? ', as before' : ''}.</p><button type="button" class="plain" onClick=${() => say(false)}>Don't keep it</button>`
-    : html`<form class="typeit" onSubmit=${e => { e.preventDefault(); say(true); }}><p><b>Keep ${x.name} as a measurement?</b></p><label>Unit <span class="soft">(if any)</span><input type="text" value=${unit} onInput=${e => setUnit(e.target.value)} maxlength="20" /></label><button class="second">Yes, keep ${x.name}</button></form>`}</div>`;
+  const say = keep => add(measureOp(x, keep, unit), keep ? `Keeping ${x.name}.` : `Leaving ${x.name} out.`);
+  const skipped = x.bad > 0 && html`<p class="soft">${plural(x.bad, "cell isn't a number", "cells aren't numbers")} and will stay blank.</p>`;
+  return html`<div class="measure" data-measure=${x.name}>${x.pending ? html`<form class="typeit" onSubmit=${e => { e.preventDefault(); say(true); }}><p><b>Keep ${x.name} as a measurement?</b></p><label>Unit <span class="soft">(if any)</span><input type="text" value=${unit} onInput=${e => setUnit(e.target.value)} maxlength="20" /></label><button class="second">Yes, keep ${x.name}</button><button type="button" class="plain leave" onClick=${() => say(false)}>Leave ${x.name} out</button></form>`
+    : x.keep ? html`<p><b>Keeping ${x.name}${x.unit ? ` (${x.unit})` : ''}</b> with each sample${x.known ? ', as before' : ''}.</p><button type="button" class="plain" onClick=${() => say(false)}>Leave it out instead</button>`
+    : html`<p><b>Leaving ${x.name} out.</b></p><button type="button" class="plain" onClick=${() => say(true)}>Keep it after all</button>`}${skipped}</div>`;
 }
 
 
@@ -4013,6 +4032,22 @@ function Report({ app, view, filters, own, notice }) {
       <h2>Read this with care</h2><p>Reads are pieces of DNA, not a count of animals. Samples with more reads find more species. "Not found" does not prove a species isn't there.${sp ? '' : ' The Shannon index rises with more species and a more even mix.'}</p></section></div>
     <footer><span>${isPublic(own)} Made ${fmtDate(todayIso())}.</span><span>${MAP_CREDIT}</span></footer></article>`;
 }
+
+
+// ==== 84a-practice-weak.js ====
+/* The fourth practice file: made up like the other three, with a Percent match column and three weak matches. */
+FILES.weak = (() => {
+  const top = NOTICE;
+  const samples = [['MH-2026-12', 'Menemsha Harbor', 41.353, -70.7667, 8.1], ['LV-2026-12', 'Lobsterville Beach', 41.3503, -70.788, 7.6], ['MPN-2026-12', 'Menemsha Pond, north', 41.3412, -70.7745, 8.4], ['NQ-2026-12', 'Nashaquitsa Pond', 41.3277, -70.767, 8.0]];
+  const found = [['Menidia menidia', 'Atlantic silverside'], ['Brevoortia tyrannus', 'Atlantic menhaden'], ['Tautogolabrus adspersus', 'Cunner'], ['Mytilus edulis', 'Blue mussel'], ['Centropristis striata', 'Black sea bass']];
+  const weak = { '0|4': 94.6, '1|2': 92.3, '3|1': 88.1 };                   // sample number | species number
+  const results = samples.flatMap((s, i) => found.map(([sci, common], k) => [s[0], sci, common, 1800 + 937 * ((i * 5 + k * 3) % 11), weak[`${i}|${k}`] ?? +(98.2 + ((i + k) % 5) * 0.4).toFixed(1)]));
+  const bytes = writeBook([
+    { name: 'Samples', top, cols: ['Sample ID', 'Site', 'Latitude', 'Longitude', 'Date', 'Sample type', 'Water temp (°C)'].map(h => ({ h, w: 18, t: h === 'Date' ? 'date' : 'num' })), rows: samples.map(([id, site, lat, lon, temp]) => [id, site, lat, lon, '2026-12-08', 'Sample', temp]) },
+    { name: 'Results', top, cols: [{ h: 'Sample ID', w: 16 }, { h: 'Scientific name', w: 30 }, { h: 'Common name', w: 28 }, { h: 'Read count', w: 12, t: 'int' }, { h: 'Percent match', w: 16, t: 'num' }], rows: results }]);
+  let s = ''; for (const b of bytes) s += String.fromCharCode(b);
+  return { name: 'practice-4-weak-matches.xlsx', b64: btoa(s) };
+})();
 
 
 // ==== 85-extras.js ====
@@ -4384,7 +4419,7 @@ function App({ first }) {
       setSel(''); setAdded(null); setFilters(NO_FILTER); await keep(loadBackup(live.current.db, b, who())); toast('The backup is loaded.');
     },
     async startOver() {
-      if (!await ask({ title: 'Start over with the practice data?', body: 'Everything added in this browser is erased, along with its history. This one can\'t be undone. To keep it, save a backup file first.', extra: { label: 'Save a backup file first', run: () => app.saveBackup() }, yes: 'Erase and start over', no: 'Cancel', danger: true })) return;
+      if (!await ask({ title: 'Start over with the practice data?', body: 'This only resets this practice sample. The finished system won\'t have this button. Everything added in this browser is erased, along with its history, and it can\'t be undone. To keep it, save a backup file first.', extra: { label: 'Save a backup file first', run: () => app.saveBackup() }, yes: 'Erase and start over', no: 'Cancel', danger: true })) return;
       setSel(''); setAdded(null); setWork(null); setFilters(NO_FILTER); Prefs.set('tried', ''); Prefs.set('name', ''); await keep(startingDb()); toast('The practice data is back the way it was.');
     },
   };
