@@ -1705,6 +1705,36 @@ const MEASURE_WORDS = /\b(oxygen|depth|nitrate|nitrite|phosphate|ammonia|ammoniu
 const looksLatin = (t, book) => { const s = tidy(t); if (MEASURE_WORDS.test(normHead(s))) return false; return /^[A-Z][a-z]{2,}[ _]([a-z-]{3,}|spp?\.?|cf\.?)([ _][a-z-]+\.?)?( \(?[A-Z][^ ]*.*\d{4}\)?)?$/.test(s) || book.map.has(s.toLowerCase()) || book.common.has(s.toLowerCase()); };
 
 /** Finds the heading row on a sheet and decides what the sheet holds. ids: every sample ID we know, so a heading that is one is always a sample. */
+/** Some labs put each sample's site and date in rows above the counts, one column per sample. This turns those rows into an ordinary
+    list of samples on a sheet of its own. Anything it can't be sure of is left alone, and a value that isn't there stays empty. */
+const DETAIL = ['site', 'lat', 'lon', 'date', 'type', 'temp', 'sal', 'vol', 'notes'];
+function turnDetails(book) {
+  const word = c => c && c.t === 's' ? fieldOf(c.v)?.f : null, open = book.sheets.filter(sh => !sh.hidden && sh.rows.length);
+  const rowsOf = sh => { const out = []; for (let r = sh.from || 1; r < Math.min(sh.rows.length, (sh.from || 1) + 30); r++) if (sh.rows[r]) out.push(r); return out; };
+  const list = sh => rowsOf(sh).some(r => { const f = new Set([...sh.rows[r]].map(word).filter(Boolean)); return f.has('id') && ['site', 'lat', 'lon', 'date'].filter(k => f.has(k)).length > 1; });
+  if (open.some(list)) return book;                                       // it already has a list of samples
+  for (const sh of open) {
+    const details = []; let head = null;
+    for (const r of rowsOf(sh)) {
+      const row = [...sh.rows[r]], c0 = row.findIndex(Boolean), f = word(row[c0]), rest = row.slice(c0 + 1).filter(Boolean); if (c0 < 0) continue;
+      if (rest.length > 1 && rest.filter(word).length * 2 >= rest.length) { details.length = 0; break; }      // ordinary column headings
+      if (DETAIL.includes(f) && rest.length) details.push({ r, c0, f });
+      else if ((f === 'id' || f === 'species') && rest.length && !head) head = { r, c0, f };
+      else if (head) break;
+    }
+    if (!head || (head.f === 'species' && details.some(d => d.r > head.r)) || new Set(details.filter(d => d.c0 === head.c0 && DETAIL.indexOf(d.f) < 5).map(d => d.f)).size < 2) continue;
+    const mine = details.filter(d => d.c0 === head.c0), top = sh.rows[head.r], cols = []; for (let c = head.c0 + 1; c < sh.wide; c++) if (top[c] && !word(top[c]) && mine.some(d => sh.rows[d.r][c])) cols.push(c);
+    if (!cols.length) continue;
+    const rows = []; rows[1] = [{ t: 's', v: 'Sample ID' }, ...mine.map(d => sh.rows[d.r][d.c0])];
+    cols.forEach((c, i) => { rows[i + 2] = [top[c], ...mine.map(d => sh.rows[d.r][c])]; });
+    let name = 'Sample details', k = 2; while (book.sheets.some(x => x.name === name)) name = `Sample details ${k++}`;
+    const kept = [...sh.rows]; if (head.f === 'id') for (const d of mine) if (d.r > head.r) delete kept[d.r];    // the species start under them
+    const sheets = book.sheets.map(x => x === sh ? { ...sh, rows: kept } : x);
+    return { ...book, sheets: [...sheets, { name, hidden: false, rows, wide: mine.length + 1, hiddenRows: 0, turned: { from: sh.name, what: mine.map(d => tidy(String(sh.rows[d.r][d.c0].v))) } }] };
+  }
+  return book;
+}
+
 function describeSheet(sheet, s, book, forced, ids = new Set()) {
   const T = { s, name: sheet.name, head: 0, cols: {}, samples: false, results: null, counts: [], why: new Map(), q: new Set() };
   const last = sheet.rows.length - 1, top = sheet.from || 1;
@@ -2087,6 +2117,11 @@ function analyse(book, draft, ctx) {
     const gone = cellsIn(T, C.id, 1e5).filter(([, x]) => x.t === 'd');
     if (gone.length) issue('id-date', 'check', T.s, gone[0][0], [C.id], { key: `id-date|${T.s}`, more: gone.length - 1, title: 'A sample ID that Excel turned into a date', what: `${gone.length === 1 ? 'One sample ID is' : `${num(gone.length)} sample IDs are`} stored as a date, such as ${fmtDate(gone[0][1].v)}. Excel does this to IDs like SEP-01-26.`, how: 'If the ID on the bottle is different, type it, or fix it in Excel and load the file again.', inputs: gone.length === 1 ? [askText(T.s, gone[0][0], C.id, 'sample ID')] : [], reasons: ['The IDs really are dates'] });
   }
+  // the rows above the counts were turned into a list: say so, and show one to compare
+  book.sheets.forEach((sh, i) => {
+    if (!sh.turned) return; const first = [...sh.rows[2]].slice(1).filter(Boolean).slice(0, 4).map(x => x.t === 'd' ? fmtDate(x.v) : String(x.raw ?? x.v));
+    issue('details-turned', 'check', i, 2, [0], { key: `details-turned|${i}`, title: 'We turned the sample details on their side', what: `The ${sh.turned.from} sheet keeps the ${words(sh.turned.what)} of each sample in rows above the counts. We made a list from them, one row per sample. For example, ${str(at(i, 2, 0))} is ${words(first)}.`, how: "Compare that one with the lab's file. If it matches, the rest were read the same way.", reasons: ["It matches the lab's file"] });
+  });
   // the site and the date sit in rows above the counts, one column for each sample
   for (const T of A.tables) {
     if (T.results !== 'down' || A.tables.some(x => x.samples)) continue;
@@ -4361,7 +4396,7 @@ function App({ first }) {
     },
     async openBytes(bytes, name) {
       setAdded(null); setWork({ busy: name }); go('add'); await new Promise(r => setTimeout(r, 60));
-      try { setWork({ id: newId('w'), book: readBook(bytes, name), ops: [], shape: {} }); }
+      try { setWork({ id: newId('w'), book: turnDetails(readBook(bytes, name)), ops: [], shape: {} }); }
       catch (e) { if (!(e instanceof FileProblem)) console.warn(e); setWork({ name, problem: e instanceof FileProblem ? e : new FileProblem("This file couldn't be read", 'Something in it is not the way Excel normally writes it. Open it in Excel, save it again as an Excel Workbook (.xlsx), and try once more.') }); }
     },
     async openFile(file) {
